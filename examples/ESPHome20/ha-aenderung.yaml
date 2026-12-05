@@ -1,0 +1,80 @@
+# Optionales Paket zum Home-Assistant-Beispiel: zeichnet zusaetzlich neu,
+# sobald sich ein angezeigter Wert spuerbar aendert, statt bis zum naechsten
+# 15-Minuten-Bild zu warten.
+#
+# Einbinden in solum-epaper-XX-ha.yaml:
+#   packages:
+#     aenderung: !include ha-aenderung.yaml
+#
+# Geprueft wird jede Minute. Neu gezeichnet wird, wenn
+#   - der Wetterzustand wechselt,
+#   - eine Temperatur um mindestens schwelle_temp abweicht,
+#   - die Luftfeuchte um mindestens schwelle_feuchte abweicht,
+#   - ein Wert erscheint oder wegfaellt ("--"),
+# und das letzte Bild mindestens min_abstand_s Sekunden alt ist. Das schont das
+# Panel: jeder Refresh dauert 15 bis 85 s und laesst es blinken.
+#
+# Verglichen wird mit den Werten beim Ende des letzten Refresh. Aendert sich
+# ein Wert genau waehrend eines Refresh, kommt er spaetestens mit dem
+# regelmaessigen Bild. Mit diesem Paket kann man das interval im Beispiel auf
+# 30min oder 60min verlaengern; es sorgt dann nur noch fuer die Uhrzeit.
+
+substitutions:
+  schwelle_temp: "0.5"     # Grad C
+  schwelle_feuchte: "3"    # Prozentpunkte
+  min_abstand_s: "300"     # Sekunden zwischen zwei Bildern
+
+globals:
+  - id: gezeigt_aussen
+    type: float
+    initial_value: "NAN"
+  - id: gezeigt_innen
+    type: float
+    initial_value: "NAN"
+  - id: gezeigt_feuchte
+    type: float
+    initial_value: "NAN"
+  - id: gezeigt_zustand
+    type: std::string
+  - id: bild_ende_ms
+    type: uint32_t
+    initial_value: "0"
+  - id: schon_gezeigt
+    type: bool
+    initial_value: "false"
+
+display:
+  - id: !extend epaper
+    on_refresh_done:
+      - lambda: |-
+          id(gezeigt_aussen) = id(aussen_temp).state;
+          id(gezeigt_innen) = id(innen_temp).state;
+          id(gezeigt_feuchte) = id(innen_feuchte).state;
+          id(gezeigt_zustand) = id(wetter_zustand).state;
+          id(bild_ende_ms) = millis();
+          id(schon_gezeigt) = true;
+
+interval:
+  - interval: 1min
+    then:
+      - if:
+          condition:
+            lambda: |-
+              // Erst nach dem ersten Bild, nie waehrend eines Refresh
+              if (!id(schon_gezeigt) || id(epaper).is_refreshing()) return false;
+              if (millis() - id(bild_ende_ms) < ${min_abstand_s} * 1000UL) return false;
+
+              auto anders = [](float neu, float alt, float schwelle) {
+                if (std::isnan(neu) || std::isnan(alt)) return std::isnan(neu) != std::isnan(alt);
+                return std::fabs(neu - alt) >= schwelle;
+              };
+              const char *grund = nullptr;
+              if (id(wetter_zustand).state != id(gezeigt_zustand)) grund = "Wetterzustand";
+              else if (anders(id(aussen_temp).state, id(gezeigt_aussen), ${schwelle_temp})) grund = "Aussentemperatur";
+              else if (anders(id(innen_temp).state, id(gezeigt_innen), ${schwelle_temp})) grund = "Innentemperatur";
+              else if (anders(id(innen_feuchte).state, id(gezeigt_feuchte), ${schwelle_feuchte})) grund = "Luftfeuchte";
+              if (grund == nullptr) return false;
+              ESP_LOGI("aenderung", "%s geaendert, zeichne neu", grund);
+              return true;
+          then:
+            - component.update: epaper

@@ -1,0 +1,393 @@
+# Wetter und Raumklima aus Home Assistant auf dem Solum 2,0" BWRY (200 x 152),
+# gezeichnet mit LVGL. Board: Waveshare e-Paper ESP32 Driver Board (Schalter
+# 1 = B, 2 = ON).
+#
+# Gleiche Daten wie solum-epaper-20-ha.yaml, aber als LVGL-Widgets: Bogen fuer
+# die Innentemperatur, Balken fuer die Luftfeuchte.
+#
+# E-Paper und LVGL:
+# - Jede sichtbare Aenderung an einem Widget loest einen vollen Refresh aus
+#   (ca. 22 s). Deshalb setzt das Skript bild_zeigen alle Werte auf einmal,
+#   beim Start und dann alle 15 Minuten. Keine Animationen, keine Uhr mit
+#   Sekunden, Widgets nicht direkt an on_value haengen.
+# - update_when_display_idle: LVGL rendert nur, wenn das Panel nicht gerade
+#   einen Refresh macht, und stoesst danach selbst den naechsten an.
+# - paused: true: LVGL zeichnet erst, wenn die Werte aus Home Assistant da
+#   sind. So gibt es beim Start kein Bild mit "--".
+# - Farben: jede Farbe wird zur naechsten der vier Panelfarben (Schwarz,
+#   Weiss, Rot, Gelb). Die Farben der LVGL-Themes (z. B. Blau) werden
+#   schwarz oder weiss, deshalb sind alle Farben unten ausdruecklich gesetzt.
+
+substitutions:
+  name: solum-epaper-20-lvgl
+  # Home-Assistant-Entities
+  wetter: weather.forecast_home          # Zustand und Aussentemperatur
+  temp_innen: sensor.wohnzimmer_temperatur
+  feuchte_innen: sensor.wohnzimmer_luftfeuchtigkeit
+
+esphome:
+  name: ${name}
+
+esp32:
+  board: esp32dev
+
+external_components:
+  - source: github://DocBigs-Lab/solum-epaper
+    components: [solum_epaper]
+
+logger:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+api:
+
+ota:
+  - platform: esphome
+
+# Erstes Bild nach der ersten Zeitsynchronisierung durch Home Assistant,
+# danach alle 15 Minuten (siehe solum-epaper-20-ha.yaml).
+globals:
+  - id: erstes_bild_angestossen
+    type: bool
+    initial_value: "false"
+
+time:
+  - platform: homeassistant
+    id: ha_zeit
+    on_time_sync:
+      - if:
+          condition:
+            lambda: return !id(erstes_bild_angestossen);
+          then:
+            - globals.set:
+                id: erstes_bild_angestossen
+                value: "true"
+            - delay: 10s   # Zeit fuer die uebrigen Werte aus Home Assistant
+            - script.execute: bild_zeigen
+
+interval:
+  - interval: 15min
+    then:
+      - if:
+          condition:
+            lambda: return id(erstes_bild_angestossen);
+          then:
+            - script.execute: bild_zeigen
+
+sensor:
+  - platform: homeassistant
+    id: aussen_temp
+    entity_id: ${wetter}
+    attribute: temperature
+  - platform: homeassistant
+    id: innen_temp
+    entity_id: ${temp_innen}
+  - platform: homeassistant
+    id: innen_feuchte
+    entity_id: ${feuchte_innen}
+
+text_sensor:
+  - platform: homeassistant
+    id: wetter_zustand
+    entity_id: ${wetter}
+
+font:
+  - file: "gfonts://Roboto@700"
+    id: f_titel
+    size: 14
+    glyphs: ' !"%()+,-./0123456789:°ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÄÖÜäöüß'
+  - file: "gfonts://Roboto"
+    id: f_klein
+    size: 12
+    glyphs: ' !"%()+,-./0123456789:°ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÄÖÜäöüß'
+  - file: "gfonts://Roboto@700"
+    id: f_mittel
+    size: 16
+    glyphs: ' %+,-0123456789°'
+  - file: "gfonts://Roboto@700"
+    id: f_marke                  # "ESPHome + LVGL" unten ueber die ganze Breite
+    size: 18
+    glyphs: ' +EGHLPSVemo'
+  - file: "gfonts://Roboto@700"
+    id: f_gross
+    size: 28
+    glyphs: ' +,-0123456789°'
+  - file:
+      type: web
+      url: https://github.com/Templarian/MaterialDesign-Webfont/raw/master/fonts/materialdesignicons-webfont.ttf
+    id: f_icon
+    size: 40
+    glyphs:
+      - "\U000F0594"  # weather-night
+      - "\U000F0590"  # weather-cloudy
+      - "\U000F0026"  # alert
+      - "\U000F0591"  # weather-fog
+      - "\U000F0592"  # weather-hail
+      - "\U000F0593"  # weather-lightning
+      - "\U000F067E"  # weather-lightning-rainy
+      - "\U000F0595"  # weather-partly-cloudy
+      - "\U000F0596"  # weather-pouring
+      - "\U000F0597"  # weather-rainy
+      - "\U000F0598"  # weather-snowy
+      - "\U000F067F"  # weather-snowy-rainy
+      - "\U000F0599"  # weather-sunny
+      - "\U000F059D"  # weather-windy
+      - "\U000F059E"  # weather-windy-variant
+      - "\U000F02D6"  # help-circle-outline (unbekannt)
+
+display:
+  - platform: solum_epaper
+    id: epaper
+    model: 2.0in
+    clk_pin: GPIO13
+    mosi_pin: GPIO14
+    cs_pin: GPIO15
+    dc_pin: GPIO27
+    reset_pin: GPIO26
+    busy_pin: GPIO25
+    # Kein lambda und kein update_interval: LVGL zeichnet und stoesst an.
+
+lvgl:
+  displays: [epaper]
+  buffer_size: 25%               # ohne PSRAM klein halten
+  update_when_display_idle: true
+  paused: true                   # bis bild_zeigen die Werte gesetzt hat
+  default_font: f_klein
+  text_color: 0x000000
+  bg_color: 0xFFFFFF
+  widgets:
+    # ---- Titelleiste ----
+    - obj:
+        x: 0
+        y: 0
+        width: 200
+        height: 22
+        radius: 0
+        border_width: 0
+        pad_all: 0
+        bg_color: 0x000000
+        scrollbar_mode: "OFF"
+        widgets:
+          - label:
+              id: l_datum
+              align: LEFT_MID
+              x: 5
+              text_font: f_titel
+              text_color: 0xFFFFFF
+              text: "Warte auf HA"
+          - label:
+              id: l_stand
+              align: RIGHT_MID
+              x: -5
+              text_color: 0xFFFFFF
+              text: ""
+    - obj:                       # roter Streifen
+        x: 0
+        y: 22
+        width: 200
+        height: 2
+        radius: 0
+        border_width: 0
+        bg_color: 0xFF0000
+
+    # ---- Links: Wetter ----
+    - label:
+        x: 5
+        y: 27
+        text: "Außen"
+    - label:
+        id: l_icon
+        x: 3
+        y: 42
+        text_font: f_icon
+        text: "\U000F02D6"
+    - label:
+        id: l_aussen
+        x: 40
+        y: 50
+        width: 73
+        text_align: RIGHT
+        text_font: f_gross
+        text: "--°"
+    - label:
+        id: l_zustand
+        x: 5
+        y: 92
+        width: 110
+        text: "--"
+
+    # ---- Trennlinie ----
+    - obj:
+        x: 118
+        y: 30
+        width: 2
+        height: 88
+        radius: 0
+        border_width: 0
+        bg_color: 0x000000
+
+    # ---- Rechts: Innentemperatur als Bogen, Luftfeuchte als Balken ----
+    - arc:
+        id: a_innen
+        x: 128
+        y: 27
+        width: 64
+        height: 64
+        min_value: 10
+        max_value: 30
+        value: 20
+        adjustable: false
+        arc_color: 0x000000
+        arc_width: 2
+        indicator:
+          arc_color: 0x000000
+          arc_width: 7
+          arc_rounded: false
+        knob:
+          bg_opa: TRANSP
+          pad_all: 0
+    - label:
+        id: l_innen
+        x: 128
+        y: 50
+        width: 64
+        text_align: CENTER
+        text_font: f_mittel
+        text: "--°"
+    - label:
+        x: 128
+        y: 76
+        width: 64
+        text_align: CENTER
+        text: "Innen"
+    - label:
+        id: l_feuchte
+        x: 124
+        y: 94
+        width: 72
+        text_align: CENTER
+        text: "Feuchte --"
+    - bar:
+        id: b_feuchte
+        x: 126
+        y: 110
+        width: 68
+        height: 10
+        min_value: 0
+        max_value: 100
+        value: 0
+        radius: 0
+        border_width: 1
+        border_color: 0x000000
+        bg_color: 0xFFFFFF
+        bg_opa: COVER
+        pad_all: 2
+        indicator:
+          radius: 0
+          bg_color: 0x000000
+
+    # ---- Unten: womit das Bild entsteht, "ESP" rot ----
+    - obj:
+        x: 0
+        y: 126
+        width: 200
+        height: 1
+        radius: 0
+        border_width: 0
+        bg_color: 0x000000
+    - obj:
+        x: 5
+        y: 129
+        width: SIZE_CONTENT
+        height: SIZE_CONTENT
+        pad_all: 0
+        border_width: 0
+        bg_opa: TRANSP
+        layout:
+          type: FLEX
+          flex_flow: ROW
+          pad_column: 0
+        widgets:
+          - label:
+              text_font: f_marke
+              text_color: 0xFF0000
+              text: "ESP"
+          - label:
+              text_font: f_marke
+              text: "Home + LVGL"
+
+script:
+  # Setzt alle Werte auf einmal und gibt LVGL frei: ein Refresh je Aufruf.
+  - id: bild_zeigen
+    then:
+      - lambda: |-
+          // Zahl mit Komma statt Punkt, "--" solange kein Wert da ist
+          auto zahl = [](float v, int stellen) -> std::string {
+            if (std::isnan(v)) return "--";
+            char b[16];
+            snprintf(b, sizeof b, "%.*f", stellen, v);
+            for (char *p = b; *p; p++) if (*p == '.') *p = ',';
+            return b;
+          };
+          const lv_color_t schwarz = lv_color_hex(0x000000), rot = lv_color_hex(0xFF0000),
+                           gelb = lv_color_hex(0xFFFF00);
+          auto farbe = [&](lv_obj_t *o, bool warn) { lv_obj_set_style_text_color(o, warn ? rot : schwarz, 0); };
+
+          // Titelleiste
+          auto jetzt = id(ha_zeit).now();
+          if (jetzt.is_valid()) {
+            static const char *tage[] = {"So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"};
+            static const char *monate[] = {"Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli",
+                                           "Aug.", "Sep.", "Okt.", "Nov.", "Dez."};
+            lv_label_set_text_fmt(id(l_datum), "%s, %d. %s", tage[jetzt.day_of_week - 1], jetzt.day_of_month,
+                                  monate[jetzt.month - 1]);
+            lv_label_set_text_fmt(id(l_stand), "Stand %02d:%02d", jetzt.hour, jetzt.minute);
+          }
+
+          // Wetter
+          // farbe: 0 schwarz, 1 rot (Warnung), 2 gelb (Sonne)
+          struct Zustand { const char *key, *text, *icon; int farbe; };
+          static const Zustand zustaende[] = {
+            {"clear-night", "Klar", "\U000F0594", 0},
+            {"cloudy", "Bewölkt", "\U000F0590", 0},
+            {"exceptional", "Unwetter", "\U000F0026", 1},
+            {"fog", "Nebel", "\U000F0591", 0},
+            {"hail", "Hagel", "\U000F0592", 1},
+            {"lightning", "Gewitter", "\U000F0593", 1},
+            {"lightning-rainy", "Gewitter, Regen", "\U000F067E", 1},
+            {"partlycloudy", "Teils bewölkt", "\U000F0595", 0},
+            {"pouring", "Starkregen", "\U000F0596", 1},
+            {"rainy", "Regen", "\U000F0597", 0},
+            {"snowy", "Schnee", "\U000F0598", 0},
+            {"snowy-rainy", "Schneeregen", "\U000F067F", 0},
+            {"sunny", "Sonnig", "\U000F0599", 2},
+            {"windy", "Windig", "\U000F059D", 0},
+            {"windy-variant", "Windig, bewölkt", "\U000F059E", 0},
+          };
+          const Zustand *z = nullptr;
+          const std::string zs = id(wetter_zustand).state;
+          for (auto &e : zustaende) if (zs == e.key) z = &e;
+          lv_label_set_text(id(l_icon), z ? z->icon : "\U000F02D6");
+          lv_obj_set_style_text_color(id(l_icon), !z ? schwarz : z->farbe == 1 ? rot : z->farbe == 2 ? gelb : schwarz, 0);
+          lv_label_set_text(id(l_zustand), z ? z->text : (zs.empty() ? "--" : zs.c_str()));
+
+          const float ta = id(aussen_temp).state;
+          lv_label_set_text_fmt(id(l_aussen), "%s°", zahl(ta, std::fabs(ta) < 9.95f ? 1 : 0).c_str());
+          farbe(id(l_aussen), !std::isnan(ta) && (ta <= 0 || ta >= 30));
+
+          // Innen
+          const float ti = id(innen_temp).state, fi = id(innen_feuchte).state;
+          const bool ti_rot = !std::isnan(ti) && (ti < 18 || ti > 26);
+          const bool fi_rot = !std::isnan(fi) && (fi < 30 || fi > 60);
+          lv_label_set_text_fmt(id(l_innen), "%s°", zahl(ti, 1).c_str());
+          farbe(id(l_innen), ti_rot);
+          lv_arc_set_value(id(a_innen), std::isnan(ti) ? 10 : (int) std::lround(ti));
+          lv_obj_set_style_arc_color(id(a_innen), ti_rot ? rot : schwarz, LV_PART_INDICATOR);
+
+          lv_label_set_text_fmt(id(l_feuchte), "Feuchte %s %%", zahl(fi, 0).c_str());
+          farbe(id(l_feuchte), fi_rot);
+          lv_bar_set_value(id(b_feuchte), std::isnan(fi) ? 0 : (int) std::lround(fi), LV_ANIM_OFF);
+          lv_obj_set_style_bg_color(id(b_feuchte), fi_rot ? rot : schwarz, LV_PART_INDICATOR);
+      - lvgl.resume:

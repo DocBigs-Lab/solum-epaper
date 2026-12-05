@@ -1,0 +1,116 @@
+# Demo: Solum 2,9" BWR (EL029D3WRA, Panel HINK-E029A07-A1) mit ESPHome.
+# Board: Waveshare e-Paper ESP32 Driver Board (Schalter 1 = B, 2 = ON). Fuer
+# andere Boards die Pins unten tauschen (siehe doc/boards.md).
+#
+# Zeigt alle drei Farben, einen QR-Code zum Projekt und Laufzeit/Bildzaehler.
+# Ein Refresh dauert ca. 15 s. Waehrenddessen bleiben WLAN und API erreichbar.
+
+substitutions:
+  name: solum-epaper-29
+
+esphome:
+  name: ${name}
+
+esp32:
+  board: esp32dev
+
+external_components:
+  - source: github://DocBigs-Lab/solum-epaper
+    components: [solum_epaper]
+
+logger:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+api:
+ota:
+  - platform: esphome
+
+font:
+  - file: "gfonts://Roboto@700"
+    id: f_titel
+    size: 18
+    glyphs: ' !"%()+,-./0123456789:·°ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÄÖÜäöüß×'
+  - file: "gfonts://Roboto"
+    id: f_klein
+    size: 14
+    glyphs: ' !"%()+,-./0123456789:·°ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÄÖÜäöüß×'
+  - file: "gfonts://Roboto@900"
+    id: f_gross
+    size: 46
+    glyphs: 'EHPSemo'
+
+qr_code:
+  - id: repo_qr
+    value: https://github.com/DocBigs-Lab/solum-epaper
+    ecc: LOW
+
+# Jede Farbe wird zur naechsten Panelfarbe: Grau wird schwarz oder weiss.
+# Das 2,9" hat kein Gelb, Gelb wird weiss.
+color:
+  - id: schwarz
+    hex: "000000"
+  - id: weiss
+    hex: "FFFFFF"
+  - id: rot
+    hex: "FF0000"
+
+display:
+  - platform: solum_epaper
+    id: epaper
+    model: 2.9in
+    clk_pin: GPIO13
+    mosi_pin: GPIO14
+    cs_pin: GPIO15
+    dc_pin: GPIO27
+    reset_pin: GPIO26
+    busy_pin: GPIO25
+    rotation: 0
+    update_interval: 15min
+    lambda: |-
+      const int W = it.get_width(), H = it.get_height();
+      const int m = 10;
+      static int bild = 0;
+      bild++;
+
+      // ---- Titelleiste ----
+      it.filled_rectangle(0, 0, W, 30, id(schwarz));
+      it.filled_rectangle(0, 30, W, 3, id(rot));
+      it.print(m, 15, id(f_titel), id(weiss), TextAlign::CENTER_LEFT, "Solum 2,9\" BWR");
+      it.printf(W - m, 15, id(f_klein), id(weiss), TextAlign::CENTER_RIGHT, "%d × %d", W, H);
+
+      // ---- QR-Code rechts ----
+      const int qs = 3, qr = id(repo_qr)->get_size() * qs;
+      const int qx = W - m - qr, qy = 39;
+      it.qr_code(qx, qy, id(repo_qr), id(schwarz), qs);
+      it.print(qx + qr / 2, qy + qr + 2, id(f_klein), id(schwarz), TextAlign::TOP_CENTER, "GitHub");
+
+      // ---- "ESPHome", ESP in Rot ----
+      int bx, by, bw, bh;
+      it.get_text_bounds(0, 0, "ESP", id(f_gross), TextAlign::TOP_LEFT, &bx, &by, &bw, &bh);
+      it.print(m, 62, id(f_gross), id(rot), TextAlign::CENTER_LEFT, "ESP");
+      it.print(m + bw, 62, id(f_gross), id(schwarz), TextAlign::CENTER_LEFT, "Home");
+      it.print(m + 1, 94, id(f_klein), id(schwarz), TextAlign::CENTER_LEFT, "auf einem Preisschild-Display");
+
+      // ---- Drei Farbfelder ----
+      struct Feld { const char *name; Color farbe, schrift; };
+      const Feld felder[3] = {{"Schwarz", id(schwarz), id(weiss)}, {"Weiß", id(weiss), id(schwarz)},
+                              {"Rot", id(rot), id(weiss)}};
+      const int fw = (qx - 2 * m - 2 * 8) / 3;
+      for (int i = 0; i < 3; i++) {
+        const int fx = m + i * (fw + 8);
+        it.filled_rectangle(fx, 106, fw, 30, felder[i].farbe);
+        for (int r = 0; r < 2; r++) it.rectangle(fx + r, 106 + r, fw - 2 * r, 30 - 2 * r, id(schwarz));
+        it.print(fx + fw / 2, 121, id(f_klein), felder[i].schrift, TextAlign::CENTER, felder[i].name);
+      }
+
+      // ---- Fusszeile ----
+      it.filled_rectangle(m, 145, W - 2 * m, 1, id(schwarz));
+      it.printf(m, 157, id(f_klein), id(schwarz), TextAlign::CENTER_LEFT,
+                "Laufzeit %u min · Bild Nr. %d", (unsigned) (millis() / 60000), bild);
+    on_refresh_done:
+      - logger.log:
+          format: "Refresh fertig (ok=%d)"
+          args: [ok]
